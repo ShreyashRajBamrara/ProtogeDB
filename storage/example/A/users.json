@@ -1,0 +1,12 @@
+{
+    "attributes": {
+        "id": "int",
+        "name": "string"
+    },
+    "rows": [
+        {
+            "id": 1,
+            "name": "Tushar"
+        }
+    ]
+}

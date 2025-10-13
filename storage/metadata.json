@@ -1,0 +1,22 @@
+{
+    "databases": {
+        "company": {
+            "groups": {
+                "A": [],
+                "B": []
+            }
+        },
+        "student": {
+            "groups": {}
+        },
+        "bully": {
+            "groups": {}
+        },
+        "example": {
+            "groups": {
+                "A": [],
+                "B": []
+            }
+        }
+    }
+}

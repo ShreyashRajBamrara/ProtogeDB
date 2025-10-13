@@ -1,0 +1,29 @@
+{
+    "attributes": {
+        "id": "int",
+        "name": "string",
+        "salary": "float"
+    },
+    "rows": [
+        {
+            "id": 1,
+            "name": "TB",
+            "salary": 12000
+        },
+        {
+            "id": 2,
+            "name": "Daksh",
+            "salary": 2211.0
+        },
+        {
+            "id": 3,
+            "name": "Manas",
+            "salary": 2311.0
+        },
+        {
+            "id": 4,
+            "name": "Vega",
+            "salary": 6371.0
+        }
+    ]
+}
