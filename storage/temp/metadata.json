@@ -1,0 +1,28 @@
+{
+    "databases": {
+        "Vegarun": {
+            "groups": {},
+            "owner": "system",
+            "permissions": {
+                "system": [
+                    "read",
+                    "write",
+                    "delete"
+                ]
+            },
+            "created_at": "2025-11-18T12:10:51.888486"
+        },
+        "vegarun": {
+            "groups": {},
+            "owner": "system",
+            "permissions": {
+                "system": [
+                    "read",
+                    "write",
+                    "delete"
+                ]
+            },
+            "created_at": "2025-11-18T12:24:18.734895"
+        }
+    }
+}

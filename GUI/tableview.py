@@ -4,11 +4,14 @@ from tkinter import ttk
 from GUI import functions
 
 class TablePanel(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, on_row_select=None):
         super().__init__(parent)
         self.pack(fill="both", expand=True)
         self.columns = []
         self.rows = []
+        self.on_row_select = on_row_select
+        self.current_group = None
+        self.current_table = None
 
         # Top info
         top_info = ttk.Frame(self)
@@ -21,7 +24,7 @@ class TablePanel(ttk.Frame):
         # Treeview
         tv_container = ttk.Frame(self)
         tv_container.pack(fill="both", expand=True, padx=6, pady=8)
-        self.tree = ttk.Treeview(tv_container, show="headings")
+        self.tree = ttk.Treeview(tv_container, show="headings", selectmode="browse")
         self.tree.pack(side="left", fill="both", expand=True)
         vscroll = ttk.Scrollbar(tv_container, orient="vertical", command=self.tree.yview)
         vscroll.pack(side="right", fill="y")
@@ -29,18 +32,25 @@ class TablePanel(ttk.Frame):
         hscroll = ttk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
         hscroll.pack(side="bottom", fill="x")
         self.tree.configure(xscrollcommand=hscroll.set)
+        self.tree.bind("<<TreeviewSelect>>", self._on_row_select)
 
-    def load_table(self, db_name, table_name):
+    def load_table(self, db_name, group_name, table_name):
         """Load table data using functions from backend"""
-        self.table_label.config(text=table_name)
+        self.current_group = group_name
+        self.current_table = table_name
+        display_name = f"{group_name}.{table_name}" if group_name else table_name
+        self.table_label.config(text=display_name or "No table selected")
         try:
-            rows = functions.select_rows(f"{table_name}")
-            attrs = functions.describe_table(f"{table_name}", return_attrs=True)
+            rows = functions.select_rows(db_name, group_name, table_name)
+            attrs = functions.describe_table(db_name, group_name, table_name)
             columns = [a[0] for a in attrs] if attrs else []
             self.display(columns, rows)
         except Exception as e:
             self.tree.delete(*self.tree.get_children())
             self.row_count_label.config(text=f"Error: {e}")
+            self.rows = []
+            if self.on_row_select:
+                self.on_row_select(None, None)
 
     def display(self, columns, rows):
         self.columns = columns
@@ -57,3 +67,25 @@ class TablePanel(ttk.Frame):
             vals = [r.get(col,"") for col in columns]
             self.tree.insert("", "end", values=vals)
         self.row_count_label.config(text=f"Rows: {len(rows)}")
+        if self.on_row_select:
+            self.on_row_select(None, None)
+
+    def _on_row_select(self, event):
+        if not self.on_row_select:
+            return
+        sel = self.tree.selection()
+        if not sel:
+            self.on_row_select(None, None)
+            return
+        index = self.tree.index(sel[0])
+        row_data = self.rows[index] if index < len(self.rows) else None
+        self.on_row_select(index, row_data)
+
+    def get_selected_row(self):
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        index = self.tree.index(sel[0])
+        if index >= len(self.rows):
+            return None
+        return self.rows[index]
