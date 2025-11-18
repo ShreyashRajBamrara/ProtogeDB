@@ -1,7 +1,12 @@
 import re
 import os
 import sys
-from engine.database_manager import create_database, use_database, list_databases, drop_database
+from engine.database_manager import (
+    create_database, use_database, list_databases, drop_database, 
+    commit_transaction, rollback_transaction,
+    make_user, login_user, logout_user, give_permissions, 
+    revoke_access, list_all_users, list_database_permissions, delete_user_account
+)
 from engine.group_manager import create_group, list_groups
 from engine.table_manager import create_table, list_tables, describe_table, remove_table, insert_row
 from engine.operations import select_rows, update_rows, delete_rows
@@ -12,10 +17,14 @@ class CommandParser:
     def __init__(self):
         pass
 
+    def normalize_spaces(self, text):
+        """Normalize multiple spaces to single spaces and trim"""
+        return re.sub(r'\s+', ' ', text.strip())
+
     def parse_values(self, val_str):
         """Parse values for INSERT command with error handling"""
         try:
-            val_str = val_str.strip()
+            val_str = self.normalize_spaces(val_str)
             if val_str.startswith("(") and val_str.endswith(")"):
                 val_str = val_str[1:-1]
             parts = [v.strip().strip('"') for v in val_str.split(",")]
@@ -25,7 +34,8 @@ class CommandParser:
 
     def normalize_cmd(self, cmd):
         """Normalize command by removing extra spaces and semicolons"""
-        return cmd.strip().rstrip(';')
+        cmd = self.normalize_spaces(cmd)
+        return cmd.rstrip(';')
 
     def parse_condition(self, condition_str):
         """Parse WHERE condition string into a lambda function"""
@@ -33,11 +43,18 @@ class CommandParser:
             return None
             
         try:
-            m = re.match(r'(.*?)(=|>|<|>=|<=)(.*)', condition_str.strip())
+            condition_str = self.normalize_spaces(condition_str)
+            m = re.match(r'(\w+)\s*([=<>]=?|>=|<=)\s*(.+)', condition_str)
             if m:
                 col = m.group(1).strip()
                 op = m.group(2)
                 val = m.group(3).strip()
+                
+                # Remove quotes if present
+                if val.startswith('"') and val.endswith('"'):
+                    val = val[1:-1]
+                elif val.startswith("'") and val.endswith("'"):
+                    val = val[1:-1]
                 
                 # Try to convert to int or float
                 try: 
@@ -68,8 +85,10 @@ class CommandParser:
     def parse_table_attributes(self, raw_attrs):
         """Parse table attributes from CREATE TABLE command"""
         try:
+            raw_attrs = self.normalize_spaces(raw_attrs)
             attrs = []
-            attr_parts = re.split(r',(?![^()]*\))', raw_attrs)
+            # Split by commas but ignore commas inside parentheses
+            attr_parts = re.split(r',\s*(?![^()]*\))', raw_attrs)
             for pair in attr_parts:
                 parts = pair.strip().split(maxsplit=2)
                 if len(parts) < 2:
@@ -84,7 +103,7 @@ class CommandParser:
             raise ValueError(f"Error parsing table attributes: {e}")
 
     def handle_command(self, cmd):
-        """Main command handler with comprehensive exception handling"""
+        """Main command handler with comprehensive exception handling""" 
         try:
             if not cmd.strip():
                 return
@@ -93,7 +112,7 @@ class CommandParser:
 
             # Exit CLI
             if cmd_norm.lower() in ("exit", "quit"):
-                print("Exiting CLI...")
+                print("Exiting ProtegoDB...")
                 sys.exit(0)
 
             # Clear screen
@@ -108,6 +127,16 @@ class CommandParser:
 
             # Try to match each command pattern
             handlers = [
+                self._handle_make_user,
+                self._handle_login,
+                self._handle_logout,
+                self._handle_give_permissions,
+                self._handle_revoke_access,
+                self._handle_list_users,
+                self._handle_list_permissions,
+                self._handle_delete_user,
+                self._handle_commit,
+                self._handle_rollback,
                 self._handle_create_database,
                 self._handle_use_database,
                 self._handle_list_databases,
@@ -127,10 +156,15 @@ class CommandParser:
             ]
 
             for handler in handlers:
-                if handler(cmd_norm):
-                    return
+                result = handler(cmd_norm)
+                if result is True:
+                    return  # Command was handled successfully
+                elif result is False:
+                    # Command was recognized but failed - error already shown by the function
+                    return  
+                # If result is None, continue to next handler
 
-            print("Invalid command or syntax. Type 'help' for available commands.")
+            print("Error: Invalid command or syntax. Type 'help' for available commands.")
 
         except KeyboardInterrupt:
             print("\n\nOperation cancelled by user.")
@@ -141,6 +175,20 @@ class CommandParser:
         """Display help information"""
         print("""
 Available commands:
+
+User Management:
+- make user <username> <password> <email>
+- login <username> <password>
+- logout
+- delete user <username> <password> <email>
+
+Access Control:
+- give permissions <read,write,delete_only> to <user> for database <db_name>
+- revoke access on <database> from <user>
+- list users
+- list permissions <database>
+
+Database Operations:
 - create database <name> with groups <group1, group2,...>
 - use database <name>
 - list databases
@@ -159,213 +207,409 @@ Available commands:
 - get * from <group.table> [where col op value]
 - update <group.table> set col=value where col op value
 - delete from <group.table> where col op value
-- clear            -> Clear the screen
-- help             -> Show this help
-- exit / quit      -> Exit the CLI
+
+Transaction Control:
+- commit                    -> Commit staged changes to permanent storage
+- rollback                  -> Rollback staged changes
+
+Utility:
+- clear                     -> Clear the screen
+- help                      -> Show this help
+- exit / quit               -> Exit the CLI
         """)
+
+    def _handle_make_user(self, cmd):
+        """Handle MAKE USER command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'make user\s+(\w+)\s+(\S+)\s+(\S+@\S+\.\S+)', cmd, re.I)
+            if m:
+                username = m.group(1)
+                password = m.group(2)
+                email = m.group(3)
+                success, message = make_user(username, password, email)
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: User creation failed - {e}")
+            return False
+
+    def _handle_login(self, cmd):
+        """Handle LOGIN command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'login\s+(\w+)\s+(\S+)', cmd, re.I)
+            if m:
+                username = m.group(1)
+                password = m.group(2)
+                success, message = login_user(username, password)
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: Login failed - {e}")
+            return False
+
+    def _handle_logout(self, cmd):
+        """Handle LOGOUT command"""
+        try:
+            if cmd.lower().strip() == "logout":
+                success, message = logout_user()
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: Logout failed - {e}")
+            return False
+
+    def _handle_give_permissions(self, cmd):
+        """Handle GIVE PERMISSIONS command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'give permissions\s+(.+?)\s+to\s+(\w+)\s+for database\s+(\w+)', cmd, re.I)
+            if m:
+                perms_str = m.group(1)
+                target_user = m.group(2)
+                db_name = m.group(3)
+                permissions = [p.strip() for p in perms_str.split(",")]
+                success, message = give_permissions(db_name, target_user, permissions)
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: Failed to grant permissions - {e}")
+            return False
+
+    def _handle_revoke_access(self, cmd):
+        """Handle REVOKE ACCESS command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'revoke access on\s+(\w+)\s+from\s+(\w+)', cmd, re.I)
+            if m:
+                db_name = m.group(1)
+                target_user = m.group(2)
+                success, message = revoke_access(db_name, target_user)
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: Failed to revoke access - {e}")
+            return False
+
+    def _handle_list_users(self, cmd):
+        """Handle LIST USERS command"""
+        try:
+            if self.normalize_spaces(cmd).lower() == "list users":
+                list_all_users()
+                return True
+            return None
+        except Exception as e:
+            print(f"Error: Failed to list users - {e}")
+            return False
+
+    def _handle_list_permissions(self, cmd):
+        """Handle LIST PERMISSIONS command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'list permissions\s+(\w+)', cmd, re.I)
+            if m:
+                db_name = m.group(1)
+                list_database_permissions(db_name)
+                return True
+            return None
+        except Exception as e:
+            print(f"Error: Failed to list permissions - {e}")
+            return False
+
+    def _handle_delete_user(self, cmd):
+        """Handle DELETE USER command"""
+        try:
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'delete user\s+(\w+)\s+(\S+)\s+(\S+@\S+\.\S+)', cmd, re.I)
+            if m:
+                username = m.group(1)
+                password = m.group(2)
+                email = m.group(3)
+                success, message = delete_user_account(username, password, email)
+                print(message)
+                return success
+            return None
+        except Exception as e:
+            print(f"Error: Failed to delete user - {e}")
+            return False
+
+    def _handle_commit(self, cmd):
+        """Handle COMMIT command"""
+        try:
+            if cmd.lower().strip() == "commit":
+                result = commit_transaction()
+                print(result["message"])
+                return True
+            return None
+        except Exception as e:
+            print(f"Error: Failed to commit transaction - {e}")
+            return False
+
+    def _handle_rollback(self, cmd):
+        """Handle ROLLBACK command"""
+        try:
+            if cmd.lower().strip() == "rollback":
+                result = rollback_transaction()
+                print(result["message"])
+                return True
+            return None
+        except Exception as e:
+            print(f"Error: Failed to rollback transaction - {e}")
+            return False
 
     def _handle_create_database(self, cmd):
         """Handle CREATE DATABASE command"""
         try:
-            m = re.match(r'create database "?(\w+)"? with groups (.*)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'create database\s+(\w+)\s+with groups\s+(.+)', cmd, re.I)
             if m:
                 db_name = m.group(1)
                 groups = [g.strip().strip('"') for g in m.group(2).split(",")]
-                create_database(db_name, groups)
-                use_database(db_name)
-                print(f"Database '{db_name}' created successfully with groups: {', '.join(groups)}")
-                return True
-            return False
+                success = create_database(db_name, groups)
+                if success:
+                    print(f"✓ Database '{db_name}' created successfully with groups: {', '.join(groups)}")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to create database: {e}")
+            print(f"Error: Failed to create database - {e}")
+            return False
 
     def _handle_use_database(self, cmd):
         """Handle USE DATABASE command"""
         try:
-            m = re.match(r'use database "?(\w+)"?', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'use database\s+(\w+)', cmd, re.I)
             if m:
                 db_name = m.group(1)
-                use_database(db_name)
-                print(f"Database Selected: {db_name}")
-                return True
-            return False
+                success = use_database(db_name)
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to use database: {e}")
+            print(f"Error: Failed to use database - {e}")
+            return False
 
     def _handle_list_databases(self, cmd):
         """Handle LIST DATABASES command"""
         try:
-            if cmd.lower() == "list databases":
+            if self.normalize_spaces(cmd).lower() == "list databases":
                 list_databases()
                 return True
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to list databases: {e}")
+            print(f"Error: Failed to list databases - {e}")
+            return False
 
     def _handle_drop_database(self, cmd):
         """Handle DROP DATABASE command"""
         try:
-            m = re.match(r'drop database "?(\w+)"?', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'drop database\s+(\w+)', cmd, re.I)
             if m:
                 db_name = m.group(1)
-                drop_database(db_name)
-                print(f"Database '{db_name}' dropped successfully.")
-                return True
-            return False
+                success = drop_database(db_name)
+                if success:
+                    print(f"✓ Database '{db_name}' dropped successfully.")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to drop database: {e}")
+            print(f"Error: Failed to drop database - {e}")
+            return False
 
     def _handle_create_group(self, cmd):
         """Handle CREATE GROUP command"""
         try:
-            m = re.match(r'create group "?(\w+)"?', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'create group\s+(\w+)', cmd, re.I)
             if m:
                 group_name = m.group(1)
-                create_group(group_name)
-                print(f"Group '{group_name}' created successfully.")
-                return True
-            return False
+                success = create_group(group_name)
+                if success:
+                    print(f"✓ Group '{group_name}' created successfully.")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to create group: {e}")
+            print(f"Error: Failed to create group - {e}")
+            return False
 
     def _handle_list_groups(self, cmd):
         """Handle LIST GROUPS command"""
         try:
-            if cmd.lower() == "list groups":
+            if self.normalize_spaces(cmd).lower() == "list groups":
                 list_groups()
                 return True
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to list groups: {e}")
+            print(f"Error: Failed to list groups - {e}")
+            return False
 
     def _handle_create_table(self, cmd):
         """Handle CREATE TABLE command"""
         try:
-            m = re.match(r'create table (\w+\.\w+) attributes\((.*)\)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'create table\s+(\w+\.\w+)\s+attributes\s*\(\s*(.+)\s*\)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 raw_attrs = m.group(2)
                 attrs = self.parse_table_attributes(raw_attrs)
                 if not attrs:
-                    raise ValueError("No valid attributes provided")
-                create_table(table_name, attrs)
-                print(f"Table '{table_name}' created successfully.")
-                return True
-            return False
+                    print("Error: No valid attributes provided")
+                    return False
+                
+                success = create_table(table_name, attrs)
+                if success:
+                    print(f"✓ Table '{table_name}' created successfully.")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to create table: {e}")
+            print(f"Error: Failed to create table - {e}")
+            return False
 
     def _handle_drop_table(self, cmd):
         """Handle REMOVE TABLE command"""
         try:
-            m = re.match(r'remove (\w+\.\w+)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'remove\s+(\w+\.\w+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
-                remove_table(table_name)
-                print(f"Table '{table_name}' removed successfully.")
-                return True
-            return False
+                success = remove_table(table_name)
+                if success:
+                    print(f"✓ Table '{table_name}' removed successfully.")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to remove table: {e}")
+            print(f"Error: Failed to remove table - {e}")
+            return False
 
     def _handle_list_tables(self, cmd):
         """Handle LIST TABLES command"""
         try:
-            m = re.match(r'list tables (\w+)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'list tables\s+(\w+)', cmd, re.I)
             if m:
                 group_name = m.group(1)
                 list_tables(group_name)
                 return True
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to list tables: {e}")
+            print(f"Error: Failed to list tables - {e}")
+            return False
 
     def _handle_describe_table(self, cmd):
         """Handle DESCRIBE TABLE command"""
         try:
-            m = re.match(r'describe (\w+\.\w+)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'describe\s+(\w+\.\w+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 attrs = describe_table(table_name, return_attrs=True)
                 if not attrs:
-                    print(f"Table '{table_name}' has no columns or doesn't exist.")
-                    return True
-                print(f"Structure for '{table_name}':")
+                    print(f"Error: Table '{table_name}' does not exist")
+                    return False
+                print(f"Table structure for '{table_name}':")
                 for col, dtype in attrs:
                     print(f"  {col}: {dtype}")
                 return True
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to describe table: {e}")
+            print(f"Error: Failed to describe table - {e}")
+            return False
 
     def _handle_create_index(self, cmd):
         """Handle CREATE INDEX command"""
         try:
-            m = re.match(r'create index on (\w+\.\w+) (\w+)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'create index on\s+(\w+\.\w+)\s+(\w+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 column = m.group(2)
-                create_index(table_name, column)
-                print(f"Index created on '{table_name}.{column}' successfully.")
-                return True
-            return False
+                success = create_index(table_name, column)
+                if success:
+                    print(f"✓ Index created on '{table_name}.{column}' successfully.")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to create index: {e}")
+            print(f"Error: Failed to create index - {e}")
+            return False
 
     def _handle_list_indexes(self, cmd):
         """Handle LIST INDEXES command"""
         try:
-            m = re.match(r'list indexes (\w+\.\w+)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'list indexes\s+(\w+\.\w+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 list_indexes(table_name)
                 return True
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to list indexes: {e}")
+            print(f"Error: Failed to list indexes - {e}")
+            return False
 
     def _handle_insert(self, cmd):
         """Handle INSERT command"""
         try:
-            m = re.match(r'(?:insert into (\w+\.\w+) values\((.*)\))|(?:insert values\((.*)\) into (\w+\.\w+))', cmd, re.I)
-            if m:
-                table_name = m.group(1) if m.group(1) else m.group(4)
-                values_str = m.group(2) if m.group(2) else m.group(3)
-                values = self.parse_values(f"({values_str})")
-                row = {}
-                attrs = describe_table(table_name, return_attrs=True)
-                if not attrs:
-                    raise ValueError(f"Table '{table_name}' not found or has no schema defined.")
+            cmd = self.normalize_spaces(cmd)
+            # Try both patterns
+            m1 = re.match(r'insert into\s+(\w+\.\w+)\s+values\s*\(\s*(.+)\s*\)', cmd, re.I)
+            m2 = re.match(r'insert values\s*\(\s*(.+)\s*\)\s+into\s+(\w+\.\w+)', cmd, re.I)
+            
+            if m1:
+                table_name = m1.group(1)
+                values_str = m1.group(2)
+            elif m2:
+                table_name = m2.group(2)
+                values_str = m2.group(1)
+            else:
+                return None
                 
-                if len(values) != len(attrs):
-                    raise ValueError(f"Expected {len(attrs)} values, but got {len(values)}")
-                
-                for i, (col, dtype) in enumerate(attrs):
-                    val = values[i]
-                    # Convert type
-                    if dtype.lower() == "int":
-                        try: 
-                            val = int(val)
-                        except: 
-                            raise ValueError(f"Value '{val}' cannot be converted to INT for column '{col}'")
-                    elif dtype.lower() == "float":
-                        try: 
-                            val = float(val)
-                        except: 
-                            raise ValueError(f"Value '{val}' cannot be converted to FLOAT for column '{col}'")
-                    row[col] = val
-                
-                insert_row(table_name, row)
-                print(f"row insertion into '{table_name}' successfull.")
-                return True
-            return False
+            values = self.parse_values(f"({values_str})")
+            row = {}
+            attrs = describe_table(table_name, return_attrs=True)
+            if not attrs:
+                print(f"Error: Table '{table_name}' does not exist")
+                return False
+            
+            if len(values) != len(attrs):
+                print(f"Error: Expected {len(attrs)} values, but got {len(values)}")
+                return False
+            
+            for i, (col, dtype) in enumerate(attrs):
+                val = values[i]
+                # Convert type
+                if dtype.lower() == "int":
+                    try: 
+                        val = int(val)
+                    except: 
+                        print(f"Error: Value '{val}' cannot be converted to INT for column '{col}'")
+                        return False
+                elif dtype.lower() == "float":
+                    try: 
+                        val = float(val)
+                    except: 
+                        print(f"Error: Value '{val}' cannot be converted to FLOAT for column '{col}'")
+                        return False
+                row[col] = val
+            
+            success = insert_row(table_name, row)
+            if success:
+                print(f"✓ Row inserted successfully into '{table_name}'")
+            return success
+
         except Exception as e:
-            raise Exception(f"Failed to insert row: {e}")
+            print(f"Error: Insert operation failed - {e}")
+            return False
 
     def _handle_select(self, cmd):
         """Handle SELECT/GET command"""
         try:
-            m = re.match(r'(select|get) (.+) from (\w+\.\w+)(?: where (.*))?', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'(select|get)\s+(.+?)\s+from\s+(\w+\.\w+)(?:\s+where\s+(.+))?', cmd, re.I)
             if m:
                 cols_str = m.group(2).strip()
                 table_name = m.group(3)
@@ -378,7 +622,8 @@ Available commands:
                 # Get table attributes
                 attrs = describe_table(table_name, return_attrs=True)
                 if not attrs:
-                    raise ValueError(f"Table '{table_name}' does not exist or has no columns.")
+                    print(f"Error: Table '{table_name}' does not exist")
+                    return False
 
                 # Select columns
                 all_cols = [col[0] for col in attrs]
@@ -389,28 +634,31 @@ Available commands:
                     # Validate selected columns
                     invalid_cols = [col for col in selected_cols if col not in all_cols]
                     if invalid_cols:
-                        raise ValueError(f"Invalid columns: {', '.join(invalid_cols)}")
+                        print(f"Error: Invalid columns - {', '.join(invalid_cols)}")
+                        return False
 
                 # Fetch rows
                 rows = select_rows(table_name, condition)
                 if not rows:
-                    print("No rows found matching the criteria.")
+                    print("No records found matching the specified criteria")
                     return True
 
                 # Print only selected columns
                 display_rows = [{col: row.get(col) for col in selected_cols} for row in rows]
-                print(f"Found {len(rows)} row(s):")
+                print(f"Query returned {len(rows)} record(s):")
                 print_table(display_rows, selected_cols)
                 return True
 
-            return False
+            return None
         except Exception as e:
-            raise Exception(f"Failed to execute SELECT: {e}")
+            print(f"Error: Query execution failed - {e}")
+            return False
 
     def _handle_update(self, cmd):
         """Handle UPDATE command"""
         try:
-            m = re.match(r'update (\w+\.\w+) set (.*) where (.*)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'update\s+(\w+\.\w+)\s+set\s+(.+?)\s+where\s+(.+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 set_part = m.group(2).strip()
@@ -422,8 +670,14 @@ Available commands:
                 
                 for set_item in set_parts:
                     if "=" not in set_item:
-                        raise ValueError(f"Invalid SET clause: {set_item}")
+                        print(f"Error: Invalid SET clause - {set_item}")
+                        return False
                     col, val = [x.strip() for x in set_item.split("=", 1)]
+                    # Remove quotes if present
+                    if val.startswith('"') and val.endswith('"'):
+                        val = val[1:-1]
+                    elif val.startswith("'") and val.endswith("'"):
+                        val = val[1:-1]
                     # Try to convert value
                     try: 
                         val = int(val)
@@ -437,29 +691,36 @@ Available commands:
                 # Parse WHERE clause
                 condition = self.parse_condition(where_part)
                 if not condition:
-                    raise ValueError("Invalid WHERE condition")
+                    print("Error: Invalid WHERE condition")
+                    return False
                 
-                update_rows(table_name, update_data, condition)
-                print(f"Rows updated in '{table_name}' successfully.")
-                return True
-            return False
+                success = update_rows(table_name, update_data, condition)
+                if success:
+                    print(f"✓ Rows updated successfully in '{table_name}'")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to update rows: {e}")
+            print(f"Error: Update operation failed - {e}")
+            return False
 
     def _handle_delete(self, cmd):
         """Handle DELETE command"""
         try:
-            m = re.match(r'delete from (\w+\.\w+) where (.*)', cmd, re.I)
+            cmd = self.normalize_spaces(cmd)
+            m = re.match(r'delete from\s+(\w+\.\w+)\s+where\s+(.+)', cmd, re.I)
             if m:
                 table_name = m.group(1)
                 where_part = m.group(2).strip()
                 condition = self.parse_condition(where_part)
                 if not condition:
-                    raise ValueError("Invalid WHERE condition")
+                    print("Error: Invalid WHERE condition")
+                    return False
                 
-                delete_rows(table_name, condition)
-                print(f"Rows deleted from '{table_name}' successfully.")
-                return True
-            return False
+                success = delete_rows(table_name, condition)
+                if success:
+                    print(f"✓ Rows deleted successfully from '{table_name}'")
+                return success
+            return None
         except Exception as e:
-            raise Exception(f"Failed to delete rows: {e}")
+            print(f"Error: Delete operation failed - {e}")
+            return False

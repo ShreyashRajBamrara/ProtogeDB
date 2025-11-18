@@ -1,4 +1,4 @@
-from parser import CommandParser
+from parser.command_parser import CommandParser
 
 def main():
     parser = CommandParser()
@@ -12,7 +12,7 @@ def main():
             parser.handle_command(cmd)
             
         except KeyboardInterrupt:
-            print("\n\n Operation interrupted by user. Type 'exit' to quit or continue with commands.")
+            print("\n\n Operation interrupted by user. Type 'exit' to quit or continue with commands. (control + c) by user")
             
         except EOFError:
             print("\n\n Exiting ProtegoDB CLI. Goodbye!")
